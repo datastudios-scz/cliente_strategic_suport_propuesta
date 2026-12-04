@@ -1,0 +1,90 @@
+// =====================================================================================
+// Medidas DAX base para tableros sobre Contífico — plantilla (no probada con datos reales)
+// Supuestos del modelo (ver docs/modelo-datos.md):
+//   AsientoLineas[debe], [haber], [valor_firmado] (Debe +, Haber −), relación a DimFecha por fecha
+//   PlanCuentas[grupo_eeff] ∈ {"Activo","Pasivo","Patrimonio","Ingresos","Costos y gastos"}
+//   PlanCuentas[naturaleza] ∈ {"Deudora","Acreedora"}
+//   Documentos[tipo_registro] CLI/PRO, [anulado], [saldo], [fecha_vencimiento], [subtotal_0], [subtotal_12]
+//   DimTipoDocumento[tipo_documento], [Signo] (FAC 1, NVE 1, NCT −1, resto 0)
+//   DimFecha marcada como tabla de fechas.
+// =====================================================================================
+
+// ---------------- Contabilidad ----------------
+Debe = SUM ( AsientoLineas[debe] )
+
+Haber = SUM ( AsientoLineas[haber] )
+
+Movimiento = [Debe] - [Haber]
+
+// Control: debe ser 0 por asiento y por día
+Descuadre = [Debe] - [Haber]
+
+// Saldo acumulado hasta la última fecha del contexto (requiere histórico completo o apertura)
+Saldo a la Fecha =
+VAR _fin = MAX ( DimFecha[Fecha] )
+RETURN
+    CALCULATE ( [Movimiento], REMOVEFILTERS ( DimFecha ), DimFecha[Fecha] <= _fin )
+
+// Saldo con signo de presentación (cuentas acreedoras en positivo), correcto también en subtotales
+Saldo Presentacion =
+SUMX (
+    VALUES ( PlanCuentas[naturaleza] ),
+    VAR _s = CALCULATE ( [Saldo a la Fecha] )
+    RETURN IF ( PlanCuentas[naturaleza] = "Acreedora", -_s, _s )
+)
+
+Ingresos = - CALCULATE ( [Movimiento], PlanCuentas[grupo_eeff] = "Ingresos" )
+
+Costos y Gastos = CALCULATE ( [Movimiento], PlanCuentas[grupo_eeff] = "Costos y gastos" )
+
+Utilidad Neta = [Ingresos] - [Costos y Gastos]
+
+Margen Neto % = DIVIDE ( [Utilidad Neta], [Ingresos] )
+
+Utilidad Neta Año Anterior = CALCULATE ( [Utilidad Neta], SAMEPERIODLASTYEAR ( DimFecha[Fecha] ) )
+
+Utilidad Neta Acumulada Año = CALCULATE ( [Utilidad Neta], DATESYTD ( DimFecha[Fecha] ) )
+
+// ---------------- Ventas ----------------
+Ventas Netas =
+SUMX (
+    FILTER ( Documentos, Documentos[tipo_registro] = "CLI" && NOT Documentos[anulado] ),
+    ( Documentos[subtotal_0] + Documentos[subtotal_12] ) * RELATED ( DimTipoDocumento[Signo] )
+)
+
+Ventas Netas Año Anterior = CALCULATE ( [Ventas Netas], SAMEPERIODLASTYEAR ( DimFecha[Fecha] ) )
+
+// ---------------- Cartera (foto al momento de la extracción) ----------------
+// Columnas calculadas sugeridas en Documentos:
+//   DiasVencido = INT ( TODAY () - Documentos[fecha_vencimiento] )
+//   Tramo = SWITCH ( TRUE (), Documentos[DiasVencido] <= 0, "Por vencer",
+//             Documentos[DiasVencido] <= 30, "1-30", Documentos[DiasVencido] <= 60, "31-60",
+//             Documentos[DiasVencido] <= 90, "61-90", Documentos[DiasVencido] <= 180, "91-180", "> 180" )
+
+Saldo CxC =
+CALCULATE (
+    SUM ( Documentos[saldo] ),
+    Documentos[tipo_registro] = "CLI",
+    Documentos[anulado] = FALSE (),
+    Documentos[saldo] > 0
+)
+
+CxC Vencida = CALCULATE ( [Saldo CxC], Documentos[DiasVencido] > 0 )
+
+CxC Vencida % = DIVIDE ( [CxC Vencida], [Saldo CxC] )
+
+Saldo CxP =
+CALCULATE (
+    SUM ( Documentos[saldo] ),
+    Documentos[tipo_registro] = "PRO",
+    Documentos[anulado] = FALSE (),
+    Documentos[saldo] > 0
+)
+
+// Días de cobro sobre los últimos 90 días de ventas (IVA no incluido en ventas; ajustar si el saldo lo incluye)
+DSO Dias =
+VAR _fin = MAX ( DimFecha[Fecha] )
+VAR _periodo = DATESINPERIOD ( DimFecha[Fecha], _fin, -90, DAY )
+VAR _ventas = CALCULATE ( [Ventas Netas], _periodo )
+RETURN
+    DIVIDE ( [Saldo CxC], _ventas ) * 90

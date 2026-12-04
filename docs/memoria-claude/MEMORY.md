@@ -1,0 +1,2 @@
+- [Perfil consultor BI](perfil-consultor-bi.md) — Sergio Achivare (datastudio.es), PortalBI, conexión directa sin Fabric por defecto, /docs por temas como memoria
+- [Documentos para terceros](feedback-documentos-terceros.md) — redactar como el cliente; nada interno (piloto, arquitectura, herramientas, marca del consultor)
